@@ -6,7 +6,7 @@ import type { Colonne, Document, LigneTache } from '../shared/regles.ts';
 
 const CM = 567, LARGEUR = 15735, NUMERO = 550, POLICE = 'Poppins Light';
 const coupe = (titre: string) => { const [a, b = ''] = titre.split('{nom}'); return [a, b]; };
-const valeur = (c: Colonne, t: LigneTache, activite: string) => ({ activite, tache: t.tache, resultat: t.resultat, observation: t.observation, statut: t.statut, duree: t.duree })[c.cle];
+const valeur = (c: Colonne, t: LigneTache, activite: string) => ({ activite, agent: t.agent ?? '', tache: t.tache, resultat: t.resultat, observation: t.observation, statut: t.statut, duree: t.duree })[c.cle];
 const parts = (colonnes: Colonne[], total: number) => { const s = colonnes.reduce((n, c) => n + c.largeur, 0); return colonnes.map(c => c.largeur / s * total); };
 
 export async function versWord(d: Document): Promise<Buffer> {
@@ -18,7 +18,9 @@ export async function versWord(d: Document): Promise<Buffer> {
     children: (o.fusion === 'suite' ? [''] : text.split('\n')).map(x => new Paragraph({ alignment: o.entete || o.centre ? AlignmentType.CENTER : AlignmentType.LEFT, children: [t(x, { size: 22, bold: o.entete })] })),
   });
   const rangs: TableRow[] = [new TableRow({ tableHeader: true, cantSplit: true, children: [cellule('N°', NUMERO, { entete: true }), ...d.colonnes.map((c, i) => cellule(c.libelle, l[i], { entete: true }))] })];
+  let section: string | undefined;
   d.lignes.forEach((g, n) => g.taches.forEach((x, k) => {
+    if (!k && g.section && g.section !== section) { section = g.section; rangs.push(new TableRow({ cantSplit: true, children: [new TableCell({ columnSpan: d.colonnes.length + 1, margins: { left: 108, right: 108 }, shading: { type: ShadingType.CLEAR, color: 'auto', fill: 'F2F5FA' }, children: [new Paragraph({ keepNext: true, children: [t(g.section, { size: 22, bold: true })] })] })] })); }
     const fusion = g.taches.length > 1 ? (k ? 'suite' as const : 'debut' as const) : undefined;
     rangs.push(new TableRow({ cantSplit: true, children: [cellule(k ? '' : String(n + 1), NUMERO, { centre: true, fusion }), ...d.colonnes.map((c, i) => cellule(valeur(c, x, g.activite), l[i], c.cle === 'activite' ? { fusion } : {}))] }));
   }));
@@ -32,7 +34,7 @@ export async function versWord(d: Document): Promise<Buffer> {
         new Paragraph({ alignment: AlignmentType.CENTER, spacing: { before: 160, after: 160, line: 360 }, children: [t(avant, { size: 26, ...fort }), t(d.nom.toUpperCase(), { size: 26, color: rouge, ...fort }), ...(apres ? [t(apres, { size: 26, ...fort })] : [])] }),
         new Table({ width: { size: LARGEUR, type: WidthType.DXA }, indent: { size: -856, type: WidthType.DXA }, layout: TableLayoutType.FIXED, columnWidths: [NUMERO, ...l], borders: { top: trait, bottom: trait, left: trait, right: trait, insideHorizontal: trait, insideVertical: trait }, rows: rangs }),
         new Paragraph({ spacing: { before: 320, after: 160 }, indent: { left: 6372 }, alignment: AlignmentType.CENTER, keepNext: true, children: [t(d.signature)] }),
-        new Paragraph({ indent: { left: 6372 }, alignment: AlignmentType.CENTER, children: [t(d.nom, { bold: true, color: rouge })] }),
+        new Paragraph({ indent: { left: 6372 }, alignment: AlignmentType.CENTER, children: [t(d.signataire ?? d.nom, { bold: true, color: rouge })] }),
       ],
     }],
   }));
@@ -60,7 +62,9 @@ export function versPdf(d: Document): Promise<Buffer> {
     };
     const page = () => { pdf.addPage({ size: 'A4', layout: 'landscape', margin: 0 }); y = 42; entete(); };
     entete();
+    let section: string | undefined;
     d.lignes.forEach((g, n) => {
+      if (g.section && g.section !== section) { section = g.section; if (y + 60 > BAS) page(); const h = mesure(section, T, 'g') + 2 * P; pdf.rect(G, y, T, h).fill('#F2F5FA'); cadre(G, y, T, h); pdf.font('g').fontSize(10).fillColor('#000').text(section, G + P + 2, y + P, { width: T - 2 * P }); y += h; }
       const ia = d.colonnes.findIndex(c => c.cle === 'activite'), hauteurs = g.taches.map(t => Math.max(16, ...d.colonnes.map((c, i) => c.cle === 'activite' ? 0 : mesure(valeur(c, t, g.activite), l[i]))) + 2 * P), ha = ia < 0 ? 0 : mesure(g.activite, l[ia]) + 2 * P;
       const total = hauteurs.reduce((a, b) => a + b, 0); if (ha > total) hauteurs[hauteurs.length - 1] += ha - total;
       // Une activité garde ses tâches ensemble ; si elle dépasse une page, son nom est répété à la page suivante.
@@ -73,7 +77,7 @@ export function versPdf(d: Document): Promise<Buffer> {
       }
     });
     if (y + 70 > H - 20) { pdf.addPage({ size: 'A4', layout: 'landscape', margin: 0 }); y = 30; }
-    y += 24; pdf.font('n').fontSize(11).fillColor('#000').text(d.signature, W / 2, y, { width: W / 2 - G, align: 'center' }); y = pdf.y + 8; pdf.font('g').fillColor(d.couleurNom).text(d.nom, W / 2, y, { width: W / 2 - G, align: 'center' });
+    y += 24; pdf.font('n').fontSize(11).fillColor('#000').text(d.signature, W / 2, y, { width: W / 2 - G, align: 'center' }); y = pdf.y + 8; pdf.font('g').fillColor(d.couleurNom).text(d.signataire ?? d.nom, W / 2, y, { width: W / 2 - G, align: 'center' });
     const pages = pdf.bufferedPageRange().count; if (pages > 1) for (let i = 0; i < pages; i++) { pdf.switchToPage(i); pdf.font('n').fontSize(8).fillColor('#555').text(`Page ${i + 1} sur ${pages}`, G, H - 28, { width: T, align: 'right', lineBreak: false }); }
     pdf.end();
   });

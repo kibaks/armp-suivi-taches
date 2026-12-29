@@ -20,8 +20,11 @@ create table avancements(tache_id uuid not null references taches(id) on delete 
 create index avancements_jour on avancements(jour);
 create table jours_clos(utilisateur_id uuid not null references utilisateurs(id), jour date not null, clos_le timestamptz not null default now(), primary key(utilisateur_id, jour));
 create table absences(id uuid primary key default gen_random_uuid(), utilisateur_id uuid not null references utilisateurs(id), debut date not null, fin date not null, motif text not null, check (fin >= debut));
+create index absences_utilisateur on absences(utilisateur_id);
 create table feries(jour date primary key, nom text not null);
-create table rapports(id uuid primary key default gen_random_uuid(), utilisateur_id uuid not null references utilisateurs(id), type text not null check (type in ('jour','semaine','mois')), debut date not null, fin date not null, version int not null default 1, etat text not null check (etat in ('soumis','valide','renvoye','rouvert')), circuit jsonb not null default '[]', document jsonb, indicateurs jsonb, commentaire text not null default '', commente_par text not null default '', soumis_le timestamptz not null default now(), valide_le timestamptz, unique(utilisateur_id, type, debut, version));
+create table rapports(id uuid primary key default gen_random_uuid(), utilisateur_id uuid not null references utilisateurs(id), entite_id uuid references entites(id), type text not null check (type in ('jour','semaine','mois')), debut date not null, fin date not null, version int not null default 1, etat text not null check (etat in ('soumis','valide','renvoye','rouvert')), circuit jsonb not null default '[]', document jsonb, indicateurs jsonb, commentaire text not null default '', commente_par text not null default '', soumis_le timestamptz not null default now(), valide_le timestamptz);
+create unique index rapports_unique on rapports(coalesce(entite_id, utilisateur_id), type, debut, version);
+create index rapports_etat on rapports(etat);
 create table parametres(cle text primary key, valeur jsonb not null);
 create table journal(id bigserial primary key, fait_le timestamptz not null default now(), auteur_id uuid, auteur text not null, action text not null, detail text not null default '');
 create function journal_fige() returns trigger language plpgsql as $f$ begin raise exception 'Le journal ne peut pas être modifié'; end $f$;

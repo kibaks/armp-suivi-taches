@@ -12,5 +12,5 @@ const base = await ouvrir(env.DATABASE_URL, join(data, demo ? 'base-essai' : 'ba
 if (demo && await charger(base)) console.log('Données fictives chargées.');
 const app = creerApp({ base, production, codeInstallation: env.CODE_INSTALLATION });
 if (existsSync('dist')) { app.use(express.static('dist', { index: false, maxAge: '1h' })); app.get('/{*p}', (_q, r) => { r.set('Cache-Control', 'no-cache'); r.sendFile(join(process.cwd(), 'dist/index.html')); }); }
-const serveur = app.listen(port, () => { console.log(`Suivi des tâches : http://localhost:${port}`); if (demo) console.log(`Comptes d'essai : admin@, directeur@, chef@, agent@essai.cd. Mot de passe : ${MOT_DE_PASSE_ESSAI}`); });
+const serveur = app.listen(port, () => { console.log(`Suivi des tâches : http://localhost:${port}`); if (demo) console.log(`Comptes d'essai : admin@, dg@, directeur@, chef@, agent@essai.cd. Mot de passe : ${MOT_DE_PASSE_ESSAI}`); });
 for (const s of ['SIGINT', 'SIGTERM'] as const) process.on(s, () => serveur.close(async () => { await base.fermer(); process.exit(0); }));

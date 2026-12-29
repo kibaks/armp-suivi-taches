@@ -2,11 +2,14 @@ import { type FormEvent, useEffect, useState } from 'react';
 import { CalendarDays, Check, ChevronLeft, ChevronRight, Pencil, Plus, Trash2 } from 'lucide-react';
 import { api } from './api.ts';
 import { Attente, Case, Champ, Dialogue, Faute, Lien, aller, useAdresse, useCharge, useEnvoi, useMoi } from './ui.tsx';
+import { Tete } from './tete.tsx';
+import { type JourEtat, Semaine } from './pilotage.tsx';
+import { ETATS } from './rapports.tsx';
 import { Feuille } from './feuille.tsx';
-import { type Avancement, type Statut, STATUTS, duree, estDate, longue, longueJour, plus } from '../shared/regles.ts';
+import { type Avancement, type EtatRapport, type Statut, STATUTS, duree, estDate, longue, longueJour, plus } from '../shared/regles.ts';
 
 type Ouverte = { tacheId: string; activiteId: string; activite: string; intitule: string; permanente: boolean; echeance: string | null; prevue: string | null; confieePar: string | null; dernierJour: string | null; statut: Statut | null; resultat: string | null; observation: string | null };
-type Jour = { date: string; raison: string | null; absence: string | null; ferie: string | null; clos: boolean; taches: Avancement[]; aReprendre: Ouverte[]; activites: { id: string; nom: string }[]; oublies: string[] };
+type Jour = { semaine: JourEtat[]; etatSemaine: EtatRapport; date: string; raison: string | null; absence: string | null; ferie: string | null; clos: boolean; taches: Avancement[]; aReprendre: Ouverte[]; activites: { id: string; nom: string }[]; oublies: string[] };
 type Saisie = { tacheId?: string; activite: string; intitule: string; statut: string; resultat: string; observation: string; heures: string; minutes: string; echeance: string; permanente: boolean };
 const VIDE: Saisie = { activite: '', intitule: '', statut: 'terminee', resultat: '', observation: '', heures: '', minutes: '', echeance: '', permanente: false };
 const CLE = 'suivi:brouillon';
@@ -43,7 +46,7 @@ export function Journee() {
   const deOuverte = (o: Ouverte): Saisie => ({ ...VIDE, tacheId: o.tacheId, activite: o.activite, intitule: o.intitule, statut: o.permanente ? 'terminee' : o.statut === 'bloquee' ? 'bloquee' : 'en_cours', observation: o.statut === 'bloquee' ? o.observation ?? '' : '', echeance: o.echeance ?? '', permanente: o.permanente });
   const total = d?.taches.reduce((s, t) => s + t.minutes, 0) ?? 0;
   return <main>
-    <header className="page-tete"><div><h1>{date === moi.aujourdhui ? 'Ma journée' : 'Une autre journée'}</h1><p>{longueJour(date)}{d?.ferie ? `, férié : ${d.ferie}` : ''}{d?.absence ? `, absence : ${d.absence}` : ''}</p></div><div className="navig"><button className="icone" aria-label="Jour précédent" onClick={() => voir(plus(date, -1))}><ChevronLeft size={20} /></button><input type="date" aria-label="Choisir un jour" value={date} max={moi.aujourdhui} onChange={e => estDate(e.target.value) && voir(e.target.value)} /><button className="icone" aria-label="Jour suivant" disabled={date >= moi.aujourdhui} onClick={() => voir(plus(date, 1))}><ChevronRight size={20} /></button></div></header>
+    <Tete titre={date === moi.aujourdhui ? 'Ma journée' : 'Une autre journée'} sous={<>{longueJour(date)}{d?.ferie ? `, férié : ${d.ferie}` : ''}{d?.absence ? `, absence : ${d.absence}` : ''}</>} outils={<><button className="icone" aria-label="Jour précédent" onClick={() => voir(plus(date, -1))}><ChevronLeft size={20} /></button><input type="date" aria-label="Choisir un jour" value={date} max={moi.aujourdhui} onChange={e => estDate(e.target.value) && voir(e.target.value)} /><button className="icone" aria-label="Jour suivant" disabled={date >= moi.aujourdhui} onClick={() => voir(plus(date, 1))}><ChevronRight size={20} /></button></>}>{d && <div className="tete-semaine"><span>Ma semaine</span><Semaine jours={d.semaine} actif={date} vers={j => j === moi.aujourdhui ? '/' : '/?date=' + j} /><Lien vers={'/rapports?type=semaine&date=' + date}>Rapport hebdomadaire : {ETATS[d.etatSemaine].toLowerCase()}</Lien></div>}</Tete>
     {!!d?.oublies.length && <p className="rappel">À compléter : {d.oublies.map((j, i) => <span key={j}>{i > 0 && ', '}<Lien vers={'/?date=' + j}>{longue(j)}</Lien></span>)}. Il vous reste {moi.reglages.saisie.joursRattrapage} jours au plus après chaque date.</p>}
     {!d || !frais ? <Attente erreur={erreur} reessayer={recharger} /> : <div className="deux">
       <div>

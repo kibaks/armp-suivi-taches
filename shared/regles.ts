@@ -19,7 +19,8 @@ export const PERMISSIONS = {
 export type Permission = keyof typeof PERMISSIONS;
 export const TOUTES = Object.keys(PERMISSIONS) as Permission[];
 
-const CHEF: Permission[] = ['SAISIR_TACHES', 'VOIR_UTILISATEURS', 'VOIR_DEPARTEMENTS', 'MODIFIER_ACTIVITES'];
+/** Un responsable gère son périmètre : ses personnes, ses sous-unités et ses activités. Le serveur limite chaque droit à ce périmètre. */
+const CHEF: Permission[] = ['SAISIR_TACHES', 'VOIR_UTILISATEURS', 'CREER_UTILISATEUR', 'MODIFIER_UTILISATEUR', 'VOIR_DEPARTEMENTS', 'MODIFIER_DEPARTEMENT', 'MODIFIER_ACTIVITES'];
 export const ROLES_DEPART: { code: string; nom: string; permissions: Permission[] }[] = [
   { code: 'SUPER_ADMIN', nom: 'Super administrateur', permissions: TOUTES.filter(p => p !== 'SAISIR_TACHES') },
   { code: 'DIRECTEUR_GENERAL', nom: 'Directeur général', permissions: ['VOIR_TOUS_RAPPORTS', 'VALIDER_PARTOUT', 'VOIR_UTILISATEURS', 'VOIR_DEPARTEMENTS', 'VOIR_JOURNAL'] },
@@ -27,13 +28,13 @@ export const ROLES_DEPART: { code: string; nom: string; permissions: Permission[
   { code: 'CHEF_DIVISION', nom: 'Chef de division', permissions: CHEF },
   { code: 'CHEF_SERVICE', nom: 'Chef de service', permissions: CHEF },
   { code: 'CHEF_BUREAU', nom: 'Chef de bureau', permissions: CHEF },
-  { code: 'SECRETAIRE', nom: 'Secrétaire', permissions: ['SAISIR_TACHES', 'VOIR_DEPARTEMENTS'] },
-  { code: 'AGENT', nom: 'Agent', permissions: ['SAISIR_TACHES', 'VOIR_DEPARTEMENTS'] },
+  { code: 'SECRETAIRE', nom: 'Secrétaire', permissions: ['SAISIR_TACHES'] },
+  { code: 'AGENT', nom: 'Agent', permissions: ['SAISIR_TACHES'] },
 ];
 export const TYPES_DEPART = [['direction_generale', 'Direction générale'], ['direction', 'Direction'], ['division', 'Division'], ['service', 'Service'], ['sous-service', 'Sous-service'], ['bureau', 'Bureau'], ['cellule', 'Cellule']] as const;
 
 // --- Réglages modifiables dans Administration > Réglages
-export type CleColonne = 'activite' | 'tache' | 'resultat' | 'observation' | 'statut' | 'duree';
+export type CleColonne = 'activite' | 'agent' | 'tache' | 'resultat' | 'observation' | 'statut' | 'duree';
 export type Colonne = { cle: CleColonne; libelle: string; largeur: number; visible: boolean };
 export type TypeRapport = 'jour' | 'semaine' | 'mois';
 export type Statut = 'en_cours' | 'terminee' | 'bloquee' | 'annulee';
@@ -42,11 +43,12 @@ export type Reglages = {
   organisation: { nom: string; sigle: string; ville: string };
   rapport: { titre: string; signature: string; colonnes: Colonne[]; entete: string[]; couleurEntete: string; couleurNom: string; reports: boolean };
   saisie: { duree: 'non' | 'facultative' | 'obligatoire'; echeance: boolean; resultatObligatoire: boolean; activitesLibres: boolean; joursRattrapage: number };
-  circuit: Record<TypeRapport, number>;
+  /** Nombre de niveaux de l'organigramme qui valident. « unite » vaut pour les rapports de division, de direction, etc. */
+  circuit: Record<TypeRapport | 'unite', number>;
   calendrier: { joursOuvres: number[] };
   statuts: Record<Statut, string>;
   /** Fonctions facultatives : elles s'allument sans toucher au code. */
-  modules: { planning: boolean; analyses: boolean };
+  modules: { planning: boolean };
 };
 export const REGLAGES_DEPART: Reglages = {
   organisation: { nom: 'Autorité de Régulation des Marchés Publics', sigle: 'ARMP', ville: 'Kinshasa' },
@@ -55,6 +57,7 @@ export const REGLAGES_DEPART: Reglages = {
     signature: 'Fait à {ville}, le {date}',
     colonnes: [
       { cle: 'activite', libelle: 'Activité réalisée', largeur: 26, visible: true },
+      { cle: 'agent', libelle: 'Agent(s)', largeur: 17, visible: true },
       { cle: 'tache', libelle: 'Tâche(s) accomplie(s)', largeur: 29, visible: true },
       { cle: 'resultat', libelle: 'Résultat(s) obtenu(s)', largeur: 24, visible: true },
       { cle: 'observation', libelle: 'Observation', largeur: 21, visible: true },
@@ -64,10 +67,10 @@ export const REGLAGES_DEPART: Reglages = {
     entete: ['direction', 'division'], couleurEntete: '#D9E2F3', couleurNom: '#EE0000', reports: true,
   },
   saisie: { duree: 'non', echeance: false, resultatObligatoire: false, activitesLibres: true, joursRattrapage: 5 },
-  circuit: { jour: 0, semaine: 1, mois: 2 },
+  circuit: { jour: 0, semaine: 1, mois: 1, unite: 1 },
   calendrier: { joursOuvres: [1, 2, 3, 4, 5] },
   statuts: { en_cours: 'En cours', terminee: 'Terminé', bloquee: 'Bloqué', annulee: 'Annulé' },
-  modules: { planning: true, analyses: false },
+  modules: { planning: true },
 };
 
 // --- Dates : toujours du texte AAAA-MM-JJ, calculé en UTC, pour ne jamais glisser d'un jour.
@@ -138,8 +141,9 @@ export function circuitDe(entites: Entite[], personnes: Personne[], auteur: Pers
 
 // --- Compilation. Une tâche notée plusieurs jours de suite donne une seule ligne, avec son temps total et son dernier statut.
 export type Avancement = { tacheId: string; activiteId: string; activite: string; intitule: string; permanente: boolean; echeance: string | null; jour: string; statut: Statut; resultat: string; observation: string; minutes: number };
-export type LigneTache = { tacheId: string; tache: string; resultat: string; observation: string; statut: string; duree: string };
-export type Ligne = { activite: string; taches: LigneTache[] };
+export type LigneTache = { tacheId: string; agent?: string; tache: string; resultat: string; observation: string; statut: string; duree: string };
+/** « section » : nom de la sous-unité, dans un rapport qui en réunit plusieurs. */
+export type Ligne = { section?: string; activite: string; taches: LigneTache[] };
 export const duree = (m: number) => !m ? '' : m < 60 ? `${m} min` : `${Math.floor(m / 60)} h${m % 60 ? ' ' + String(m % 60).padStart(2, '0') : ''}`;
 
 const SUITE: Record<TypeRapport, string> = { jour: '', semaine: 'Reporté à la semaine suivante', mois: 'Reporté au mois suivant' };
@@ -165,6 +169,22 @@ export function compiler(entrees: Avancement[], type: TypeRapport, r: Reglages):
   }));
 }
 
+/** Rapport d'une unité : les rapports de ses membres, réunis. Une même tâche faite à plusieurs donne une seule ligne avec tous les noms. */
+export function reunir(membres: { nom: string; unite: string; entrees: Avancement[] }[], type: TypeRapport, r: Reglages): Ligne[] {
+  const sections = new Map<string, Map<string, { activite: string; taches: Map<string, LigneTache[]> }>>(), cle = (x: string) => x.trim().toLowerCase(), uniques = (l: string[]) => [...new Set(l.filter(Boolean))].join(' ; ');
+  for (const m of membres) for (const g of compiler(m.entrees, type, r)) {
+    const s = sections.get(m.unite) ?? new Map(), a = s.get(cle(g.activite)) ?? { activite: g.activite, taches: new Map() };
+    for (const t of g.taches) { const k = cle(t.tache.replace(/ \(\d+ jours\)$/, '')); a.taches.set(k, [...(a.taches.get(k) ?? []), { ...t, agent: m.nom }]); }
+    s.set(cle(g.activite), a); sections.set(m.unite, s);
+  }
+  return [...sections].flatMap(([section, s]) => [...s.values()].map(a => ({
+    ...(sections.size > 1 ? { section } : {}), activite: a.activite,
+    taches: [...a.taches.values()].map(l => ({ ...l[0], agent: l.map(t => t.agent).join(', '), resultat: uniques(l.map(t => t.resultat)), observation: uniques(l.map(t => t.observation)), statut: uniques(l.map(t => t.statut)) })),
+  })));
+}
+/** « la Division de l'Informatique », « le Bureau Courrier » : pour le titre du rapport d'une unité. */
+export const avecArticle = (nom: string) => /^(direction|division|cellule|section|coordination)\b/i.test(nom) ? `la ${nom}` : /^(service|bureau|secr[ée]tariat|sous-service|comit[ée]|conseil|cabinet)\b/i.test(nom) ? `le ${nom}` : nom;
+
 export type Indicateurs = { taches: number; terminees: number; taux: number | null; bloquees: number; retards: number; minutes: number; parActivite: { activite: string; minutes: number }[]; joursSaisis: number; joursAttendus: number; manquants: string[] };
 export function indicateurs(entrees: Avancement[], p: Periode, attendus: string[], aujourdhui: string): Indicateurs {
   const der = new Map<string, Avancement>(), temps = new Map<string, number>();
@@ -179,5 +199,5 @@ export function indicateurs(entrees: Avancement[], p: Periode, attendus: string[
   };
 }
 
-export type Document = { entete: string[]; titre: string; nom: string; periode: string; signature: string; lignes: Ligne[]; colonnes: Colonne[]; couleurEntete: string; couleurNom: string };
+export type Document = { entete: string[]; titre: string; nom: string; signataire?: string; periode: string; signature: string; lignes: Ligne[]; colonnes: Colonne[]; couleurEntete: string; couleurNom: string };
 export type EtatRapport = 'brouillon' | 'soumis' | 'valide' | 'renvoye' | 'rouvert';

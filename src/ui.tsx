@@ -3,7 +3,7 @@ import { X } from 'lucide-react';
 import { ErreurApi, api } from './api.ts';
 import type { Permission, Reglages } from '../shared/regles.ts';
 
-export type Moi = { id: string; nom: string; email: string; role: string; roleNom: string; entiteId: string | null; fonction: string; permissions: Permission[]; aChanger: boolean; reglages: Reglages; aujourdhui: string; encadre: boolean; aValider: number };
+export type Moi = { id: string; nom: string; email: string; role: string; roleNom: string; entiteId: string | null; fonction: string; permissions: Permission[]; aChanger: boolean; reglages: Reglages; aujourdhui: string; encadre: boolean; partout: boolean; unites: { id: string; nom: string }[]; aValider: number };
 export const Contexte = createContext<{ moi: Moi; recharger: () => Promise<void>; dire: (m: string) => void }>(null as any);
 export const useMoi = () => useContext(Contexte);
 export const peut = (m: Moi, ...l: Permission[]) => l.some(p => m.permissions.includes(p));
@@ -11,7 +11,7 @@ export const peut = (m: Moi, ...l: Permission[]) => l.some(p => m.permissions.in
 // --- Adresses : une page par chemin, sans bibliothèque.
 export const aller = (chemin: string) => { history.pushState(null, '', chemin); window.dispatchEvent(new Event('adresse')); scrollTo(0, 0); };
 export function useAdresse() { const lire = () => location.pathname + location.search, [a, poser] = useState(lire); useEffect(() => { const f = () => poser(lire()); addEventListener('popstate', f); addEventListener('adresse', f); return () => { removeEventListener('popstate', f); removeEventListener('adresse', f); }; }, []); return new URL(a, location.origin); }
-export const Lien = ({ vers, children, ...r }: { vers: string; children: ReactNode; className?: string; 'aria-current'?: 'page' | undefined; onClick?: () => void }) => <a href={vers} {...r} onClick={e => { if (e.metaKey || e.ctrlKey || e.shiftKey) return; e.preventDefault(); r.onClick?.(); aller(vers); }}>{children}</a>;
+export const Lien = ({ vers, children, ...r }: { vers: string; children: ReactNode; className?: string; 'aria-current'?: 'page' | undefined; onClick?: () => void; 'aria-label'?: string }) => <a href={vers} {...r} onClick={e => { if (e.metaKey || e.ctrlKey || e.shiftKey) return; e.preventDefault(); r.onClick?.(); aller(vers); }}>{children}</a>;
 
 /** Charge une adresse de l'API et la recharge à la demande. Une réponse tardive d'une ancienne adresse est ignorée. */
 export function useCharge<T = any>(chemin: string | null) {
@@ -31,7 +31,7 @@ type PropsChamp = { nom: string; erreur?: string; aide?: string; children: (p: {
 export function Champ({ nom, erreur, aide, children, large }: PropsChamp) { const id = useId(), note = erreur || aide; return <div className={`champ${large ? ' large' : ''}`}><label htmlFor={id}>{nom}</label>{children({ id, ...(erreur ? { 'aria-invalid': true as const } : {}), ...(note ? { 'aria-describedby': id + 'n' } : {}) })}{note && <small id={id + 'n'} className={erreur ? 'faute' : ''}>{note}</small>}</div>; }
 export const Case = ({ nom, v, sur, aide }: { nom: string; v: boolean; sur: (v: boolean) => void; aide?: string }) => <label className="case"><input type="checkbox" checked={v} onChange={e => sur(e.target.checked)} /><span>{nom}{aide && <small>{aide}</small>}</span></label>;
 export const Faute = ({ children }: { children?: ReactNode }) => children ? <p className="alerte" role="alert">{children}</p> : null;
-export const Attente = ({ erreur, reessayer }: { erreur?: string; reessayer?: () => void }) => erreur ? <div className="vide"><p>{erreur}</p>{reessayer && <button onClick={reessayer}>Réessayer</button>}</div> : <p className="vide" role="status">Chargement…</p>;
+export const Attente = ({ erreur, reessayer }: { erreur?: string; reessayer?: () => void }) => erreur ? <div className="vide"><p>{erreur}</p>{reessayer && <button onClick={reessayer}>Réessayer</button>}</div> : <p className="vide" role="status"><span className="tourne" aria-hidden="true" />Chargement…</p>;
 
 export function Dialogue({ titre, fermer, children, large }: { titre: string; fermer: () => void; children: ReactNode; large?: boolean }) {
   const r = useRef<HTMLDialogElement>(null), id = useId(); useEffect(() => { const d = r.current!; d.showModal(); return () => d.close(); }, []);

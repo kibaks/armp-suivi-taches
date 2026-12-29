@@ -1,9 +1,10 @@
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { createHash, randomBytes, randomInt, scryptSync, timingSafeEqual } from 'node:crypto';
 import { type Base, type Rangee, noter } from './base.ts';
-import { Erreur, fabriquer, joursAttendus, lireAvancements, lireEntites, lirePersonnes, lireReglages, refusSaisie } from './metier.ts';
+import { Erreur, fabriquer, fabriquerUnite, joursAttendus, joursAttendusDe, lireAvancements, lireAvancementsDe, lireEntites, lirePersonnes, lireReglages, refusSaisie } from './metier.ts';
 import { versPdf, versWord } from './exports.ts';
-import { type Etape, type Permission, type Reglages, type Statut, type TypeRapport, STATUTS, TOUTES, aujourdhuiA, chemin, circuitDe, descendants, estDate, perimetre, periodeDe, plus } from '../shared/regles.ts';
+import { STRUCTURE } from './structure.ts';
+import { type Avancement, type Entite, type Etape, type Permission, type Reglages, type Statut, type TypeRapport, STATUTS, TOUTES, aujourdhuiA, chemin, circuitDe, decaler, descendants, estDate, indicateurs, perimetre, periodeDe, plus } from '../shared/regles.ts';
 
 export type Options = { base: Base; production?: boolean; codeInstallation?: string; maintenant?: () => Date };
 type Moi = { id: string; nom: string; email: string; role: string; roleNom: string; entiteId: string | null; fonction: string; permissions: Permission[]; aChanger: boolean };
@@ -48,11 +49,12 @@ export function creerApp(o: Options) {
   api.post('/installation', async (q, r) => {
     freiner('installation:' + q.ip, 10);
     if (o.production && (!o.codeInstallation || texte(q.body.code) !== o.codeInstallation)) throw new Erreur(403, 'Le code d’installation n’est pas le bon.', { code: 'Code incorrect' });
-    const nom = exiger(texte(q.body.nom), 'nom', 'Indiquez votre nom.'), email = courriel(q.body.email), mdp = hacher(motDePasse(q.body.motDePasse));
+    const nom = exiger(texte(q.body.nom), 'nom', 'Indiquez votre nom.'), email = courriel(q.body.email), mdp = hacher(motDePasse(q.body.motDePasse)), ids = new Map<string, string>();
     const id = await base.tx(async t => {
       await t.q('select pg_advisory_xact_lock(26121)');
       if ((await t.q('select 1 from utilisateurs limit 1')).length) throw new Erreur(409, 'L’application est déjà installée. Connectez-vous.');
-      const u = (await t.q("insert into utilisateurs(nom,email,mot_de_passe,role) values($1,$2,$3,'SUPER_ADMIN') returning id", [nom, email, mdp]))[0]; await noter(t, { id: u.id, nom }, 'Installation de l’application'); return u.id as string;
+      const u = (await t.q("insert into utilisateurs(nom,email,mot_de_passe,role) values($1,$2,$3,'SUPER_ADMIN') returning id", [nom, email, mdp]))[0]; if (q.body.structure) for (const [cle, nomUnite, type, parent] of STRUCTURE) ids.set(cle, (await t.q('insert into entites(nom,type,parent_id,ordre) values($1,$2,$3,$4) returning id', [nomUnite, type, parent ? ids.get(parent) : null, ids.size]))[0].id);
+      await noter(t, { id: u.id, nom }, 'Installation de l’application'); return u.id as string;
     });
     await ouvrirSession(r, id); r.status(201).json({ ok: true });
   });
@@ -72,7 +74,7 @@ export function creerApp(o: Options) {
 
   api.get('/moi', async (q, r) => {
     const [reglages, entites, personnes] = [await lireReglages(base), await lireEntites(base), await lirePersonnes(base)], equipe = perimetre(entites, personnes, q.moi.id);
-    r.json({ ...q.moi, reglages, aujourdhui: aujourdhui(), encadre: equipe.size > 0 || entites.some(e => e.responsableId === q.moi.id) || peut(q.moi, 'VOIR_TOUS_RAPPORTS'), aValider: peut(q.moi, 'MODIFIER_PARAMETRES') ? 0 : (await enAttente(q.moi)).length });
+    r.json({ ...q.moi, reglages, aujourdhui: aujourdhui(), encadre: equipe.size > 0 || entites.some(e => e.actif && e.responsableId === q.moi.id) || peut(q.moi, 'VOIR_TOUS_RAPPORTS'), partout: peut(q.moi, 'MODIFIER_PARAMETRES'), unites: entites.filter(e => e.actif && e.responsableId === q.moi.id).map(e => ({ id: e.id, nom: e.nom })), aValider: (await enAttente(q.moi)).length });
   });
   api.post('/moi/mot-de-passe', async (q, r) => {
     freiner('mdp:' + q.moi.id, 10); const u = (await base.q('select mot_de_passe from utilisateurs where id=$1', [q.moi.id]))[0];
@@ -95,7 +97,9 @@ export function creerApp(o: Options) {
       and (d.statut is null or d.statut in ('en_cours','bloquee') or (t.permanente and d.statut='terminee')) order by d.jour desc nulls last,t.prevue nulls last,t.cree_le`, [m.id, j]);
     const raison = await refusSaisie(base, m.id, j, aujourdhui(), g, ecart), absence = (await base.q('select motif from absences where utilisateur_id=$1 and $2::date between debut and fin', [m.id, j]))[0], ferie = (await base.q('select nom from feries where jour=$1', [j]))[0];
     const manquants = (await joursAttendus(base, m.id, plus(aujourdhui(), -g.saisie.joursRattrapage), plus(aujourdhui(), -1), g)), saisis = new Set((await lireAvancements(base, m.id, plus(aujourdhui(), -g.saisie.joursRattrapage), aujourdhui())).map(a => a.jour));
-    r.json({ date: j, raison, absence: absence?.motif ?? null, ferie: ferie?.nom ?? null, clos: !!(await base.q('select 1 from jours_clos where utilisateur_id=$1 and jour=$2', [m.id, j])).length, taches: await lireAvancements(base, m.id, j, j), aReprendre: ouvertes, activites: await activitesPour(m), oublies: manquants.filter(x => !saisis.has(x)) });
+    const sem = periodeDe('semaine', j), notes = new Set((await lireAvancements(base, m.id, sem.debut, sem.fin)).map(a => a.jour)), closes = new Set((await base.q('select jour::text j from jours_clos where utilisateur_id=$1 and jour between $2 and $3', [m.id, sem.debut, sem.fin])).map(x => x.j)), prevus = await joursAttendus(base, m.id, sem.debut, sem.fin, g);
+    const etatSemaine = (await base.q("select etat from rapports where utilisateur_id=$1 and entite_id is null and type='semaine' and debut=$2 order by version desc limit 1", [m.id, sem.debut]))[0]?.etat ?? 'brouillon';
+    r.json({ semaine: Array.from({ length: 7 }, (_, i) => plus(sem.debut, i)).filter(d => g.calendrier.joursOuvres.includes(new Date(d).getUTCDay()) || notes.has(d)).map(d => ({ jour: d, etat: closes.has(d) ? 'clos' : notes.has(d) ? 'saisi' : !prevus.includes(d) ? 'libre' : d >= aujourdhui() ? 'futur' : 'manquant' })), etatSemaine, date: j, raison, absence: absence?.motif ?? null, ferie: ferie?.nom ?? null, clos: !!(await base.q('select 1 from jours_clos where utilisateur_id=$1 and jour=$2', [m.id, j])).length, taches: await lireAvancements(base, m.id, j, j), aReprendre: ouvertes, activites: await activitesPour(m), oublies: manquants.filter(x => !saisis.has(x)) });
   });
 
   const lireSaisie = (b: Rangee, g: Reglages) => {
@@ -188,42 +192,55 @@ export function creerApp(o: Options) {
   });
   api.delete('/absences/:id', saisir, async (q, r) => { if (!uuid(q.params.id)) throw new Erreur(404, 'Absence introuvable.'); const a = (await base.q('delete from absences where id=$1 and utilisateur_id=$2 returning debut::text d,fin::text f', [q.params.id, q.moi.id]))[0]; if (a) await noter(base, q.moi, 'Absence retirée', `${a.d} au ${a.f}`); r.json({ ok: true }); });
 
-  // --- Rapports
+  // --- Rapports. Un rapport porte soit sur une personne, soit sur une unité de l'organigramme.
+  type Sujet = { agent: Awaited<ReturnType<typeof lirePersonnes>>[number]; unite: null } | { agent: null; unite: Entite };
+  const surCircuit = async (m: Moi, sujet: string) => (await base.q("select 1 from rapports where coalesce(entite_id,utilisateur_id)=$1 and etat='soumis' and circuit @> $2::jsonb limit 1", [sujet, JSON.stringify([{ id: m.id }])])).length > 0;
   const agentVisible = async (m: Moi, id: unknown) => {
     const personnes = await lirePersonnes(base), a = personnes.find(p => p.id === (id || m.id)); if (!a) throw new Erreur(404, 'Cette personne n’existe pas.');
-    if (a.id === m.id || peut(m, 'VOIR_TOUS_RAPPORTS') || perimetre(await lireEntites(base), personnes, m.id).has(a.id) || (await base.q("select 1 from rapports where utilisateur_id=$1 and etat='soumis' and circuit @> $2::jsonb limit 1", [a.id, JSON.stringify([{ id: m.id }])])).length) return a;
+    if (a.id === m.id || peut(m, 'VOIR_TOUS_RAPPORTS') || perimetre(await lireEntites(base), personnes, m.id).has(a.id) || await surCircuit(m, a.id)) return a;
     throw new Erreur(403, 'Cette personne n’est pas dans votre périmètre.');
   };
+  /** Les unités dont la personne a la charge, avec leurs sous-unités. */
+  const unitesDe = (entites: Entite[], m: Moi) => new Set(entites.filter(e => e.actif && e.responsableId === m.id).flatMap(e => [...descendants(entites, e.id)]));
+  const uniteVisible = async (m: Moi, id: unknown) => {
+    const entites = await lireEntites(base), u = entites.find(e => e.id === id); if (!u) throw new Erreur(404, 'Cette unité n’existe pas.');
+    if (peut(m, 'VOIR_TOUS_RAPPORTS') || unitesDe(entites, m).has(u.id) || await surCircuit(m, u.id)) return u; throw new Erreur(403, 'Cette unité n’est pas dans votre périmètre.');
+  };
+  const lireSujet = async (m: Moi, v: Rangee): Promise<Sujet> => v.unite ? { agent: null, unite: await uniteVisible(m, v.unite) } : { agent: await agentVisible(m, v.agent), unite: null };
   const lirePeriode = (v: Rangee) => { const type = v.type as TypeRapport; if (!['jour', 'semaine', 'mois'].includes(type)) throw new Erreur(400, 'Ce type de rapport n’existe pas.'); return periodeDe(type, jourDe(v.date)); };
   const prochaine = (x: Rangee): Etape | undefined => (x.circuit as Etape[]).find(e => !e.decision);
   const peutDecider = (m: Moi, x: Rangee) => x.etat === 'soumis' && x.utilisateur_id !== m.id && (prochaine(x)?.id === m.id || peut(m, 'VALIDER_PARTOUT'));
-  const COLS = 'id,utilisateur_id,type,debut::text debut,fin::text fin,version,etat,circuit,document,indicateurs,commentaire,commente_par,soumis_le,valide_le';
+  const COLS = 'id,utilisateur_id,entite_id,type,debut::text debut,fin::text fin,version,etat,circuit,document,indicateurs,commentaire,commente_par,soumis_le,valide_le';
+  /** Les personnes qui valideront : on remonte l'organigramme depuis l'unité de l'agent, ou depuis l'unité du rapport. */
+  const circuitPour = async (auteur: { id: string; entiteId: string | null }, unite: Entite | null, type: TypeRapport, g: Reglages) => { const personnes = await lirePersonnes(base), a = personnes.find(p => p.id === auteur.id)!; return circuitDe(await lireEntites(base), personnes, { ...a, entiteId: unite ? unite.id : a.entiteId }, unite ? g.circuit.unite : g.circuit[type]); };
   const complet = async (m: Moi, v: Rangee) => {
-    const p = lirePeriode(v), agent = await agentVisible(m, v.agent), g = await lireReglages(base), versions = await base.q(`select ${COLS} from rapports where utilisateur_id=$1 and type=$2 and debut=$3 order by version desc`, [agent.id, p.type, p.debut]);
-    const x = v.version ? versions.find(y => y.version === Number(v.version)) : versions[0]; if (v.version && !x) throw new Erreur(404, 'Cette version n’existe pas.');
+    const p = lirePeriode(v), { agent, unite } = await lireSujet(m, v), g = await lireReglages(base), personnes = await lirePersonnes(base), chef = unite && personnes.find(x => x.id === unite.responsableId), sujet = (unite ?? agent)!;
+    const versions = await base.q(`select ${COLS} from rapports where coalesce(entite_id,utilisateur_id)=$1 and type=$2 and debut=$3 order by version desc`, [sujet.id, p.type, p.debut]), x = v.version ? versions.find(y => y.version === Number(v.version)) : versions[0]; if (v.version && !x) throw new Erreur(404, 'Cette version n’existe pas.');
     // Un rapport envoyé ou validé garde le texte enregistré à ce moment-là. Sinon il est recalculé.
-    const fige = x && (['soumis', 'valide'].includes(x.etat) || v.version) && x.document, f = fige ? { document: x.document, indicateurs: x.indicateurs } : await fabriquer(base, agent, p, g, aujourdhui());
-    return { ...f, type: p.type, debut: p.debut, fin: p.fin, agent: { id: agent.id, nom: agent.nom }, etat: x?.etat ?? 'brouillon', id: x?.id ?? null, version: x?.version ?? null, versions: versions.filter(y => y.document).map(y => ({ version: y.version, etat: y.etat, le: y.valide_le ?? y.soumis_le })), circuit: x?.circuit ?? [], commentaire: x?.commentaire ?? '', commentePar: x?.commente_par ?? '', valideLe: x?.valide_le ?? null,
-      prevu: circuitDe(await lireEntites(base), await lirePersonnes(base), agent, g.circuit[p.type]), peutSoumettre: agent.id === m.id && peut(m, 'SAISIR_TACHES') && (p.type !== 'jour' || g.circuit.jour > 0) && p.debut <= aujourdhui() && !(x && ['soumis', 'valide'].includes(x.etat)) && f.document.lignes.length > 0, peutDecider: !!x && x === versions[0] && peutDecider(m, x), peutRouvrir: !!x && x === versions[0] && x.etat === 'valide' && agent.id !== m.id && ((x.circuit as Etape[]).some(e => e.id === m.id) || peut(m, 'VALIDER_PARTOUT')) };
+    const fige = x && (['soumis', 'valide'].includes(x.etat) || v.version) && x.document, f: { document: any; indicateurs?: any } = fige ? { document: x.document, indicateurs: x.indicateurs } : unite ? await fabriquerUnite(base, unite, chef?.nom ?? '', p, g, aujourdhui()) : await fabriquer(base, agent, p, g, aujourdhui());
+    const auteur = unite ? chef : agent, mien = auteur?.id === m.id, libre = !(x && ['soumis', 'valide'].includes(x.etat)), dernier = !!x && x === versions[0];
+    return { document: f.document, type: p.type, debut: p.debut, fin: p.fin, agent: agent && { id: agent.id, nom: agent.nom }, unite: unite && { id: unite.id, nom: unite.nom, responsable: chef?.nom ?? null }, etat: x?.etat ?? 'brouillon', id: x?.id ?? null, version: x?.version ?? null, versions: versions.filter(y => y.document).map(y => ({ version: y.version, etat: y.etat, le: y.valide_le ?? y.soumis_le })), circuit: x?.circuit ?? [], commentaire: x?.commentaire ?? '', commentePar: x?.commente_par ?? '',
+      prevu: auteur ? await circuitPour(auteur, unite, p.type, g) : [], peutSoumettre: mien && (!!unite || peut(m, 'SAISIR_TACHES')) && (!!unite || p.type !== 'jour' || g.circuit.jour > 0) && p.debut <= aujourdhui() && libre && f.document.lignes.length > 0, peutDecider: dernier && peutDecider(m, x), peutRouvrir: dernier && x.etat === 'valide' && !mien && ((x.circuit as Etape[]).some(e => e.id === m.id) || peut(m, 'VALIDER_PARTOUT')) };
   };
   api.get('/rapports', async (q, r) => { r.json(await complet(q.moi, q.query)); });
   api.get('/rapports/fichier/:format', async (q, r) => {
     const c = await complet(q.moi, q.query), f = q.params.format; if (f !== 'docx' && f !== 'pdf') throw new Erreur(404, 'Ce format n’existe pas.');
-    const nom = `Rapport ${c.type === 'jour' ? 'journalier' : c.type === 'semaine' ? 'hebdomadaire' : 'mensuel'} ${c.debut} ${c.agent.nom}.${f}`, fichier = f === 'docx' ? await versWord(c.document) : await versPdf(c.document);
+    const nom = `Rapport ${c.type === 'jour' ? 'journalier' : c.type === 'semaine' ? 'hebdomadaire' : 'mensuel'} ${c.debut} ${(c.unite ?? c.agent)!.nom}.${f}`, fichier = f === 'docx' ? await versWord(c.document) : await versPdf(c.document);
     r.set({ 'Content-Type': f === 'pdf' ? 'application/pdf' : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'Content-Disposition': `attachment; filename="rapport-${c.debut}.${f}"; filename*=UTF-8''${encodeURIComponent(nom)}` }); r.send(fichier);
   });
-  api.post('/rapports/soumettre', saisir, async (q, r) => {
-    const p = lirePeriode(q.body), g = await lireReglages(base), personnes = await lirePersonnes(base), agent = personnes.find(x => x.id === q.moi.id)!;
-    if (p.debut > aujourdhui()) throw new Erreur(400, 'Cette période n’a pas encore commencé.');
-    if (p.type === 'jour' && !g.circuit.jour) throw new Erreur(400, 'Le rapport journalier ne demande pas de validation : il suffit de clore la journée.');
-    const niveaux = g.circuit[p.type], circuit = circuitDe(await lireEntites(base), personnes, agent, niveaux);
-    if (niveaux && !circuit.length) throw new Erreur(409, 'Aucun responsable n’est défini au-dessus de vous dans l’organigramme. Prévenez l’administrateur.');
+  api.post('/rapports/soumettre', async (q, r) => {
+    const p = lirePeriode(q.body), g = await lireReglages(base), unite = q.body.unite ? await uniteVisible(q.moi, q.body.unite) : null;
+    if (unite && unite.responsableId !== q.moi.id) throw new Erreur(403, 'Seul le responsable de l’unité envoie son rapport.'); if (!unite && !peut(q.moi, 'SAISIR_TACHES')) throw new Erreur(403, 'Votre rôle ne permet pas cette action.');
+    if (p.debut > aujourdhui()) throw new Erreur(400, 'Cette période n’a pas encore commencé.'); if (!unite && p.type === 'jour' && !g.circuit.jour) throw new Erreur(400, 'Le rapport journalier ne demande pas de validation : il suffit de clore la journée.');
+    const agent = (await lirePersonnes(base)).find(x => x.id === q.moi.id)!, sujet = unite?.id ?? agent.id, circuit = await circuitPour(agent, unite, p.type, g);
+    // Au sommet de l'organigramme, il n'y a plus personne au-dessus : le rapport d'unité est validé par son auteur.
+    if (!unite && g.circuit[p.type] && !circuit.length) throw new Erreur(409, 'Aucun responsable n’est défini au-dessus de vous dans l’organigramme. Prévenez l’administrateur.');
     const etat = await base.tx(async t => {
-      await verrouiller(t, agent.id);
-      const der = (await t.q('select version,etat from rapports where utilisateur_id=$1 and type=$2 and debut=$3 order by version desc limit 1', [agent.id, p.type, p.debut]))[0]; if (der && ['soumis', 'valide'].includes(der.etat)) throw new Erreur(409, 'Ce rapport est déjà envoyé.');
-      const f = await fabriquer(t, agent, p, g, aujourdhui()); if (!f.document.lignes.length) throw new Erreur(400, 'Aucune tâche n’est notée sur cette période.'); const e = circuit.length ? 'soumis' : 'valide';
-      await t.q('insert into rapports(utilisateur_id,type,debut,fin,version,etat,circuit,document,indicateurs,soumis_le,valide_le) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)', [agent.id, p.type, p.debut, p.fin, (der?.version ?? 0) + 1, e, JSON.stringify(circuit), JSON.stringify(f.document), JSON.stringify(f.indicateurs), now(), circuit.length ? null : now()]);
-      await noter(t, q.moi, 'Rapport envoyé', `${p.type}, ${p.debut}, version ${(der?.version ?? 0) + 1}`); return e;
+      await verrouiller(t, sujet);
+      const der = (await t.q('select version,etat from rapports where coalesce(entite_id,utilisateur_id)=$1 and type=$2 and debut=$3 order by version desc limit 1', [sujet, p.type, p.debut]))[0]; if (der && ['soumis', 'valide'].includes(der.etat)) throw new Erreur(409, 'Ce rapport est déjà envoyé.');
+      const f: { document: any; indicateurs?: any } = unite ? await fabriquerUnite(t, unite, agent.nom, p, g, aujourdhui()) : await fabriquer(t, agent, p, g, aujourdhui()); if (!f.document.lignes.length) throw new Erreur(400, 'Aucune tâche n’est notée sur cette période.'); const e = circuit.length ? 'soumis' : 'valide';
+      await t.q('insert into rapports(utilisateur_id,entite_id,type,debut,fin,version,etat,circuit,document,indicateurs,soumis_le,valide_le) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)', [agent.id, unite?.id ?? null, p.type, p.debut, p.fin, (der?.version ?? 0) + 1, e, JSON.stringify(circuit), JSON.stringify(f.document), f.indicateurs ? JSON.stringify(f.indicateurs) : null, now(), circuit.length ? null : now()]);
+      await noter(t, q.moi, 'Rapport envoyé', `${unite ? unite.nom + ', ' : ''}${p.type}, ${p.debut}, version ${(der?.version ?? 0) + 1}`); return e;
     }); r.status(201).json({ etat });
   });
   api.post('/rapports/:id/decision', async (q, r) => {
@@ -239,26 +256,44 @@ export function creerApp(o: Options) {
   api.post('/rapports/:id/rouvrir', async (q, r) => {
     const commentaire = exiger(texte(q.body.commentaire, 1000), 'commentaire', 'Dites pourquoi le rapport est rouvert.'); if (!uuid(q.params.id)) throw new Erreur(404, 'Rapport introuvable.');
     await base.tx(async t => {
-      const x = (await t.q('select r.*,(select max(version) from rapports y where y.utilisateur_id=r.utilisateur_id and y.type=r.type and y.debut=r.debut) derniere from rapports r where id=$1 for update', [q.params.id]))[0]; if (!x || x.etat !== 'valide' || x.version !== x.derniere) throw new Erreur(409, 'Seule la dernière version validée peut être rouverte.');
+      const x = (await t.q('select r.*,(select max(version) from rapports y where coalesce(y.entite_id,y.utilisateur_id)=coalesce(r.entite_id,r.utilisateur_id) and y.type=r.type and y.debut=r.debut) derniere from rapports r where id=$1 for update', [q.params.id]))[0]; if (!x || x.etat !== 'valide' || x.version !== x.derniere) throw new Erreur(409, 'Seule la dernière version validée peut être rouverte.');
       if (x.utilisateur_id === q.moi.id || !((x.circuit as Etape[]).some(e => e.id === q.moi.id) || peut(q.moi, 'VALIDER_PARTOUT'))) throw new Erreur(403, 'Seule une personne qui a validé ce rapport peut le rouvrir.');
       await t.q("update rapports set etat='rouvert',commentaire=$2,commente_par=$3 where id=$1", [x.id, commentaire, q.moi.nom]); await noter(t, q.moi, 'Rapport rouvert', `${x.type}, ${x.id} : ${commentaire}`);
     }); r.json({ ok: true });
   });
 
-  // --- Équipe
-  const enAttente = async (m: Moi) => (await base.q(`select r.id,r.utilisateur_id,r.type,r.debut::text debut,r.fin::text fin,r.etat,r.circuit,r.soumis_le "soumisLe",u.nom from rapports r join utilisateurs u on u.id=r.utilisateur_id where r.etat='soumis' order by r.soumis_le`)).filter(x => x.utilisateur_id !== m.id && prochaine(x)?.id === m.id);
-  api.get('/equipe', async (q, r) => {
-    const g = await lireReglages(base), entites = await lireEntites(base), personnes = await lirePersonnes(base), j = q.query.date ? jourDe(q.query.date) : aujourdhui(), s = periodeDe('semaine', j), limite = [s.fin, aujourdhui()].sort()[0];
-    const saisissent = new Set((await base.q("select u.id from utilisateurs u join roles r on r.code=u.role where u.actif and r.permissions @> '[\"SAISIR_TACHES\"]'::jsonb")).map(u => u.id)), vus = peut(q.moi, 'VOIR_TOUS_RAPPORTS') ? new Set(personnes.map(p => p.id)) : perimetre(entites, personnes, q.moi.id), l = personnes.filter(p => vus.has(p.id) && saisissent.has(p.id) && p.id !== q.moi.id);
-    const membres = await Promise.all(l.map(async p => {
-      const a = await lireAvancements(base, p.id, s.debut, s.fin), attendus = await joursAttendus(base, p.id, s.debut, s.fin, g), saisis = new Set(a.map(x => x.jour)), clos = new Set((await base.q('select jour::text j from jours_clos where utilisateur_id=$1 and jour between $2 and $3', [p.id, s.debut, s.fin])).map(x => x.j)), der = new Map(a.map(x => [x.tacheId, x]));
-      return { id: p.id, nom: p.nom, unite: entites.find(e => e.id === p.entiteId)?.nom ?? '', jours: Array.from({ length: 7 }, (_, i) => plus(s.debut, i)).map(d => ({ jour: d, etat: clos.has(d) ? 'clos' : saisis.has(d) ? 'saisi' : !attendus.includes(d) ? 'libre' : d > limite ? 'futur' : d === aujourdhui() ? 'attente' : 'manquant' })), bloquees: [...der.values()].filter(x => x.statut === 'bloquee').map(x => ({ tache: x.intitule, motif: x.observation, jour: x.jour })) };
-    }));
-    r.json({ debut: s.debut, fin: s.fin, membres, aValider: (await enAttente(q.moi)).map(x => ({ id: x.id, agent: x.utilisateur_id, nom: x.nom, type: x.type, debut: x.debut, fin: x.fin, soumisLe: x.soumisLe })) });
+  // --- Reporting : réservé aux responsables, sur leur périmètre.
+  const enAttente = async (m: Moi) => (await base.q(`select r.id,r.utilisateur_id,r.entite_id,r.type,r.debut::text debut,r.fin::text fin,r.etat,r.circuit,r.soumis_le,u.nom,e.nom unite from rapports r join utilisateurs u on u.id=r.utilisateur_id left join entites e on e.id=r.entite_id where r.etat='soumis' order by r.soumis_le`)).filter(x => x.utilisateur_id !== m.id && prochaine(x)?.id === m.id);
+  api.get('/pilotage', async (q, r) => {
+    const g = await lireReglages(base), entites = (await lireEntites(base)).filter(e => e.actif), personnes = await lirePersonnes(base), tout = peut(q.moi, 'VOIR_TOUS_RAPPORTS'), miennes = tout ? new Set(entites.map(e => e.id)) : unitesDe(entites, q.moi);
+    if (!miennes.size) throw new Erreur(403, 'Le reporting est réservé aux responsables d’unité.');
+    const unites = entites.filter(e => miennes.has(e.id)), racine = (q.query.unite ? unites.find(e => e.id === q.query.unite) : undefined) ?? unites.find(e => e.responsableId === q.moi.id) ?? unites.find(e => !e.parentId || !miennes.has(e.parentId))!; if (q.query.unite && racine.id !== q.query.unite) throw new Erreur(403, 'Cette unité n’est pas dans votre périmètre.');
+    const p = periodeDe(q.query.type === 'mois' ? 'mois' : 'semaine', q.query.date ? jourDe(q.query.date) : aujourdhui()), dans = descendants(entites, racine.id), saisissent = new Set((await base.q("select u.id from utilisateurs u join roles r on r.code=u.role where u.actif and r.permissions @> '[\"SAISIR_TACHES\"]'::jsonb")).map(u => u.id)), gens = personnes.filter(x => x.entiteId && dans.has(x.entiteId) && saisissent.has(x.id)), ids = gens.map(x => x.id);
+    let debutHisto = p; for (let i = 0; i < 5; i++) debutHisto = decaler(debutHisto, -1);
+    const [histo, attendus, clos, etats, etatsU] = [await lireAvancementsDe(base, ids, debutHisto.debut, p.fin), await joursAttendusDe(base, ids, p.debut, p.fin, g), await base.q('select utilisateur_id u,jour::text j from jours_clos where utilisateur_id=any($1) and jour between $2 and $3', [ids, p.debut, p.fin]),
+      await base.q('select distinct on (utilisateur_id) utilisateur_id u,etat from rapports where utilisateur_id=any($1) and entite_id is null and type=$2 and debut=$3 order by utilisateur_id,version desc', [ids, p.type, p.debut]), await base.q('select distinct on (entite_id) entite_id e,etat from rapports where entite_id=any($1) and type=$2 and debut=$3 order by entite_id,version desc', [[...dans], p.type, p.debut])];
+    const de = (id: string, x: { debut: string; fin: string }): Avancement[] => histo.get(id)!.filter(a => a.jour >= x.debut && a.jour <= x.fin), auj = aujourdhui(), closes = new Set(clos.map(c => c.u + c.j));
+    const membres = gens.map(x => { const l = de(x.id, p), i = indicateurs(l, p, attendus.get(x.id) ?? [], auj), notes = new Set(l.map(a => a.jour)), att = attendus.get(x.id) ?? [], der = new Map(l.map(a => [a.tacheId, a]));
+      return { id: x.id, nom: x.nom, fonction: x.fonction, entiteId: x.entiteId!, taches: i.taches, terminees: i.terminees, bloquees: i.bloquees, retards: i.retards, saisis: att.filter(j => j <= auj && notes.has(j)).length, attendus: att.filter(j => j < auj || (j === auj && notes.has(j))).length, etat: etats.find(e => e.u === x.id)?.etat ?? 'brouillon',
+        jours: p.type === 'semaine' ? Array.from({ length: 7 }, (_, n) => plus(p.debut, n)).filter(d => g.calendrier.joursOuvres.includes(new Date(d).getUTCDay()) || notes.has(d)).map(d => ({ jour: d, etat: closes.has(x.id + d) ? 'clos' : notes.has(d) ? 'saisi' : !att.includes(d) ? 'libre' : d >= auj ? 'futur' : 'manquant' })) : [], blocages: [...der.values()].filter(a => a.statut === 'bloquee').map(a => ({ tache: a.intitule, motif: a.observation, jour: a.jour })), statuts: [...der.values()].map(a => a.statut) }; });
+    const somme = (l: typeof membres, k: 'taches' | 'terminees' | 'bloquees' | 'retards' | 'saisis' | 'attendus') => l.reduce((n, x) => n + x[k], 0);
+    const evolution: { debut: string; terminees: number; taches: number }[] = []; for (let x = debutHisto; x.debut <= p.debut; x = decaler(x, 1)) { const i = ids.map(id => indicateurs(de(id, x), x, [], auj)); evolution.push({ debut: x.debut, terminees: i.reduce((n, y) => n + y.terminees, 0), taches: i.reduce((n, y) => n + y.taches, 0) }); }
+    r.json({ ...p, unite: { id: racine.id, nom: racine.nom, type: racine.type, responsable: personnes.find(x => x.id === racine.responsableId)?.nom ?? null, mienne: racine.responsableId === q.moi.id, etat: etatsU.find(e => e.e === racine.id)?.etat ?? 'brouillon' }, unites: unites.map(e => ({ id: e.id, nom: e.nom, niveau: chemin(unites, e.id).length - 1 })),
+      synthese: { personnes: membres.length, taches: somme(membres, 'taches'), terminees: somme(membres, 'terminees'), bloquees: somme(membres, 'bloquees'), retards: somme(membres, 'retards'), saisis: somme(membres, 'saisis'), attendus: somme(membres, 'attendus'), valides: membres.filter(x => x.etat === 'valide').length }, statuts: STATUTS.map(s => ({ statut: s, n: membres.reduce((n, x) => n + x.statuts.filter(y => y === s).length, 0) })), evolution,
+      sousUnites: entites.filter(e => e.parentId === racine.id).map(e => { const d = descendants(entites, e.id), l = membres.filter(x => d.has(x.entiteId)); return { id: e.id, nom: e.nom, responsable: personnes.find(x => x.id === e.responsableId)?.nom ?? null, personnes: l.length, taches: somme(l, 'taches'), terminees: somme(l, 'terminees'), saisis: somme(l, 'saisis'), attendus: somme(l, 'attendus'), etat: etatsU.find(x => x.e === e.id)?.etat ?? 'brouillon' }; }),
+      membres: membres.map(({ statuts, ...x }) => ({ ...x, unite: entites.find(e => e.id === x.entiteId)?.nom ?? '' })), aValider: (await enAttente(q.moi)).map(x => ({ id: x.id, agent: x.entite_id ? null : x.utilisateur_id, unite: x.entite_id, nom: x.unite ?? x.nom, par: x.nom, type: x.type, debut: x.debut, fin: x.fin, soumisLe: x.soumis_le })) });
   });
 
   // --- Organigramme et administration
-  api.get('/organisation', droit('VOIR_DEPARTEMENTS'), async (_q, r) => { r.json({ entites: await lireEntites(base), personnes: (await lirePersonnes(base)).filter(p => p.actif), types: await base.q('select code,nom,ordre from types_entites order by ordre,nom'), roles: await base.q('select code,nom from roles order by nom') }); });
+  /** Chacun voit et gère son périmètre. Les unités supérieures restent visibles pour situer la sienne. Null : toute l'organisation. */
+  const partout = (m: Moi) => peut(m, 'MODIFIER_PARAMETRES'), gerees = async (m: Moi) => partout(m) ? null : unitesDe(await lireEntites(base), m);
+  api.get('/organisation', droit('VOIR_DEPARTEMENTS'), async (q, r) => {
+    const toutes = await lireEntites(base), tout = partout(q.moi) || peut(q.moi, 'VOIR_TOUS_RAPPORTS'), miennes = unitesDe(toutes, q.moi), visibles = new Set(tout ? toutes.map(e => e.id) : [...miennes, ...chemin(toutes, q.moi.entiteId).map(e => e.id), ...[...miennes].flatMap(i => chemin(toutes, i).map(e => e.id))]), entites = toutes.filter(e => visibles.has(e.id)), chefs = new Set(entites.map(e => e.responsableId));
+    const l = (await lirePersonnes(base)).filter(p => p.actif && (tout || p.id === q.moi.id || chefs.has(p.id) || (p.entiteId && miennes.has(p.entiteId)))), gerable = partout(q.moi) ? toutes.map(e => e.id) : [...miennes];
+    r.json({ entites, personnes: l.map(({ email, ...p }) => ({ ...p, email: tout || miennes.has(p.entiteId ?? '') || p.id === q.moi.id ? email : '' })), types: await base.q('select code,nom,ordre from types_entites order by ordre,nom'), roles: await base.q('select code,nom,permissions from roles order by nom'), gerees: gerable, dirigees: partout(q.moi) ? [] : toutes.filter(e => e.responsableId === q.moi.id && !(e.parentId && miennes.has(e.parentId))).map(e => e.id) });
+  });
+  /** Un responsable modifie les sous-unités de son périmètre, pas sa propre unité ni ce qui est au-dessus. */
+  const controleUnite = async (m: Moi, parent: string | null, id?: string) => { const g = await gerees(m); if (!g) return; const e = id ? (await lireEntites(base)).find(x => x.id === id) : null; if (id && !(e?.parentId && g.has(e.parentId))) throw new Erreur(403, 'Votre unité se modifie au niveau supérieur. Vous gérez ses sous-unités.'); if (!parent || !g.has(parent)) throw new Erreur(403, 'Choisissez une unité de votre périmètre.', { parentId: 'Hors de votre périmètre' }); };
   const lireEntite = async (b: Rangee, id?: string) => {
     const nom = exiger(texte(b.nom), 'nom', 'Donnez un nom à l’unité.'), type = texte(b.type, 60), parent = b.parentId || null, resp = b.responsableId || null, entites = await lireEntites(base);
     if (!(await base.q('select 1 from types_entites where code=$1', [type])).length) throw new Erreur(400, 'Choisissez un type d’unité.', { type: 'Choisissez un type' });
@@ -266,23 +301,24 @@ export function creerApp(o: Options) {
     if (resp && !(await lirePersonnes(base)).some(p => p.id === resp && p.actif)) throw new Erreur(400, 'Le responsable choisi n’est pas un compte actif.', { responsableId: 'Compte inactif' });
     return [nom, type, texte(b.description, 500), parent, resp, Math.max(0, Math.round(Number(b.ordre)) || 0), b.actif !== false];
   };
-  api.post('/entites', droit('MODIFIER_DEPARTEMENT'), async (q, r) => { const v = await lireEntite(q.body), e = (await base.q('insert into entites(nom,type,description,parent_id,responsable_id,ordre,actif) values($1,$2,$3,$4,$5,$6,$7) returning id', v))[0]; await noter(base, q.moi, 'Unité créée', String(v[0])); r.status(201).json(e); });
-  api.put('/entites/:id', droit('MODIFIER_DEPARTEMENT'), async (q, r) => { const id = String(q.params.id); if (!uuid(id)) throw new Erreur(404, 'Unité introuvable.'); const v = await lireEntite(q.body, id); if (!(await base.q('update entites set nom=$1,type=$2,description=$3,parent_id=$4,responsable_id=$5,ordre=$6,actif=$7 where id=$8 returning id', [...v, id])).length) throw new Erreur(404, 'Unité introuvable.'); await noter(base, q.moi, 'Unité modifiée', String(v[0])); r.json({ ok: true }); });
+  api.post('/entites', droit('MODIFIER_DEPARTEMENT'), async (q, r) => { await controleUnite(q.moi, q.body.parentId || null); const v = await lireEntite(q.body), e = (await base.q('insert into entites(nom,type,description,parent_id,responsable_id,ordre,actif) values($1,$2,$3,$4,$5,$6,$7) returning id', v))[0]; await noter(base, q.moi, 'Unité créée', String(v[0])); r.status(201).json(e); });
+  api.put('/entites/:id', droit('MODIFIER_DEPARTEMENT'), async (q, r) => { const id = String(q.params.id); if (!uuid(id)) throw new Erreur(404, 'Unité introuvable.'); await controleUnite(q.moi, q.body.parentId || null, id); const v = await lireEntite(q.body, id); if (!(await base.q('update entites set nom=$1,type=$2,description=$3,parent_id=$4,responsable_id=$5,ordre=$6,actif=$7 where id=$8 returning id', [...v, id])).length) throw new Erreur(404, 'Unité introuvable.'); await noter(base, q.moi, 'Unité modifiée', String(v[0])); r.json({ ok: true }); });
   api.delete('/entites/:id', droit('SUPPRIMER_DEPARTEMENT'), async (q, r) => {
-    if (!uuid(q.params.id)) throw new Erreur(404, 'Unité introuvable.'); const n = (await base.q('select (select count(*) from entites where parent_id=$1)::int s,(select count(*) from utilisateurs where entite_id=$1)::int u,(select count(*) from activites where entite_id=$1)::int a', [q.params.id]))[0];
+    if (!uuid(q.params.id)) throw new Erreur(404, 'Unité introuvable.'); if (!partout(q.moi)) await controleUnite(q.moi, (await lireEntites(base)).find(e => e.id === q.params.id)?.parentId ?? null, String(q.params.id)); const n = (await base.q('select (select count(*) from entites where parent_id=$1)::int s,(select count(*) from utilisateurs where entite_id=$1)::int u,(select count(*) from activites where entite_id=$1)::int a', [q.params.id]))[0];
     if (n.s || n.u || n.a) throw new Erreur(409, `Cette unité contient encore ${[n.s && `${n.s} sous-unité(s)`, n.u && `${n.u} personne(s)`, n.a && `${n.a} activité(s)`].filter(Boolean).join(', ')}. Déplacez-les ou désactivez l’unité.`);
     const e = (await base.q('delete from entites where id=$1 returning nom', [q.params.id]))[0]; if (e) await noter(base, q.moi, 'Unité supprimée', e.nom); r.json({ ok: true });
   });
 
-  api.get('/utilisateurs', droit('VOIR_UTILISATEURS'), async (q, r) => { const l = await lirePersonnes(base), tous = peut(q.moi, 'MODIFIER_UTILISATEUR') || peut(q.moi, 'VOIR_TOUS_RAPPORTS'), vus = perimetre(await lireEntites(base), l, q.moi.id); r.json(l.filter(p => tous || vus.has(p.id) || p.id === q.moi.id)); });
+  api.get('/utilisateurs', droit('VOIR_UTILISATEURS'), async (q, r) => { const l = await lirePersonnes(base), tous = partout(q.moi) || peut(q.moi, 'VOIR_TOUS_RAPPORTS'), vus = perimetre(await lireEntites(base), l, q.moi.id); r.json(l.filter(p => tous || vus.has(p.id) || p.id === q.moi.id)); });
   const lireUtilisateur = async (m: Moi, b: Rangee) => {
     const nom = exiger(texte(b.nom), 'nom', 'Indiquez le nom.'), email = courriel(b.email), role = (await base.q('select code,permissions from roles where code=$1', [texte(b.role, 60)]))[0], entite = b.entiteId || null; if (!role) throw new Erreur(400, 'Choisissez un rôle.', { role: 'Choisissez un rôle' });
     // Personne ne peut donner un droit qu'il n'a pas lui-même. Le droit de saisir ses tâches ne compte pas.
     if ((role.permissions as Permission[]).some(p => p !== 'SAISIR_TACHES' && !peut(m, p))) throw new Erreur(403, 'Ce rôle donne des droits que vous n’avez pas.', { role: 'Rôle au-dessus du vôtre' });
-    if (entite && !(uuid(entite) && (await base.q('select 1 from entites where id=$1', [entite])).length)) throw new Erreur(400, 'Cette unité n’existe pas.', { entiteId: 'Unité inconnue' }); return { nom, email, role: role.code as string, entite, fonction: texte(b.fonction) };
+    if (entite && !(uuid(entite) && (await base.q('select 1 from entites where id=$1', [entite])).length)) throw new Erreur(400, 'Cette unité n’existe pas.', { entiteId: 'Unité inconnue' });
+    const g = await gerees(m); if (g && b.id !== m.id && !(entite && g.has(entite))) throw new Erreur(403, 'Choisissez une unité de votre périmètre.', { entiteId: 'Hors de votre périmètre' }); return { nom, email, role: role.code as string, entite, fonction: texte(b.fonction) };
   };
   const doublon = (e: any): never => { if (e?.code === '23505') throw new Erreur(409, 'Cette adresse e-mail est déjà utilisée.', { email: 'Déjà utilisée' }); throw e; };
-  const cible = async (m: Moi, id: unknown) => { const u = uuid(id) && (await base.q('select u.*,r.permissions from utilisateurs u join roles r on r.code=u.role where u.id=$1', [id]))[0]; if (!u) throw new Erreur(404, 'Utilisateur introuvable.'); if ((u.permissions as Permission[]).some(p => p !== 'SAISIR_TACHES' && !peut(m, p))) throw new Erreur(403, 'Ce compte a des droits que vous n’avez pas.'); return u as Rangee; };
+  const cible = async (m: Moi, id: unknown) => { const u = uuid(id) && (await base.q('select u.*,r.permissions from utilisateurs u join roles r on r.code=u.role where u.id=$1', [id]))[0]; if (!u) throw new Erreur(404, 'Utilisateur introuvable.'); if ((u.permissions as Permission[]).some(p => p !== 'SAISIR_TACHES' && !peut(m, p))) throw new Erreur(403, 'Ce compte a des droits que vous n’avez pas.'); const g = await gerees(m); if (g && !(u.entite_id && g.has(u.entite_id) && u.id !== m.id)) throw new Erreur(403, 'Cette personne n’est pas dans votre périmètre.'); return u as Rangee; };
   api.post('/utilisateurs', droit('CREER_UTILISATEUR'), async (q, r) => { const u = await lireUtilisateur(q.moi, q.body), mdp = provisoire(), id = (await base.q('insert into utilisateurs(nom,email,mot_de_passe,role,entite_id,fonction,a_changer) values($1,$2,$3,$4,$5,$6,true) returning id', [u.nom, u.email, hacher(mdp), u.role, u.entite, u.fonction]).catch(doublon))[0].id; await noter(base, q.moi, 'Utilisateur créé', `${u.nom}, ${u.role}`); r.status(201).json({ id, motDePasse: mdp }); });
   api.put('/utilisateurs/:id', droit('MODIFIER_UTILISATEUR'), async (q, r) => {
     const a = await cible(q.moi, q.params.id), u = await lireUtilisateur(q.moi, q.body), actif = q.body.actif !== false; if (a.id === q.moi.id && (u.role !== a.role || !actif)) throw new Erreur(400, 'Vous ne pouvez pas changer votre propre rôle ni désactiver votre compte.');
@@ -300,10 +336,8 @@ export function creerApp(o: Options) {
     const l = (Array.isArray(q.body.types) ? q.body.types : []).slice(0, 40).map((t: Rangee) => ({ code: texte(t.code, 60), nom: exiger(texte(t.nom, 80), 'nom', 'Chaque type doit avoir un nom.') }));
     await base.tx(async t => { const garde: string[] = []; for (const [i, x] of l.entries()) { const code = x.code || x.nom.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-'); await t.q('insert into types_entites values($1,$2,$3) on conflict(code) do update set nom=excluded.nom,ordre=excluded.ordre', [code, x.nom, i]); garde.push(code); } const utilises = await t.q('select distinct y.nom from entites e join types_entites y on y.code=e.type where not e.type=any($1)', [garde]); if (utilises.length) throw new Erreur(409, `Des unités utilisent encore : ${utilises.map(u => u.nom).join(', ')}.`); await t.q('delete from types_entites where not code=any($1)', [garde]); await noter(t, q.moi, 'Types d’unités modifiés'); }); r.json({ ok: true });
   });
-  /** Un chef gère les activités de ses unités. Celles de toute l'organisation demandent le droit de changer les réglages. */
-  const unitesGerees = async (m: Moi) => { const e = await lireEntites(base); return peut(m, 'MODIFIER_PARAMETRES') ? null : new Set(e.filter(x => x.responsableId === m.id).flatMap(x => [...descendants(e, x.id)])); };
-  api.get('/activites', droit('MODIFIER_ACTIVITES', 'MODIFIER_PARAMETRES'), async (q, r) => { const u = await unitesGerees(q.moi); r.json((await base.q('select a.id,a.nom,a.actif,a.entite_id "entiteId",e.nom unite,(select count(*) from taches t where t.activite_id=a.id)::int taches from activites a left join entites e on e.id=a.entite_id order by a.nom')).filter(a => !u || (a.entiteId && u.has(a.entiteId)))); });
-  const lireActivite = async (m: Moi, b: Rangee) => { const u = await unitesGerees(m), entite = b.entiteId || null; if (entite && !uuid(entite)) throw new Erreur(400, 'Cette unité n’existe pas.'); if (u && !(entite && u.has(entite))) throw new Erreur(403, 'Choisissez une unité dont vous êtes responsable.', { entiteId: 'Hors de votre périmètre' }); return [exiger(texte(b.nom, 160), 'nom', 'Donnez un nom à l’activité.'), entite, b.actif !== false]; };
+  api.get('/activites', droit('MODIFIER_ACTIVITES', 'MODIFIER_PARAMETRES'), async (q, r) => { const u = await gerees(q.moi); r.json((await base.q('select a.id,a.nom,a.actif,a.entite_id "entiteId",e.nom unite,(select count(*) from taches t where t.activite_id=a.id)::int taches from activites a left join entites e on e.id=a.entite_id order by a.nom')).filter(a => !u || (a.entiteId && u.has(a.entiteId)))); });
+  const lireActivite = async (m: Moi, b: Rangee) => { const u = await gerees(m), entite = b.entiteId || null; if (entite && !uuid(entite)) throw new Erreur(400, 'Cette unité n’existe pas.'); if (u && !(entite && u.has(entite))) throw new Erreur(403, 'Choisissez une unité dont vous êtes responsable.', { entiteId: 'Hors de votre périmètre' }); return [exiger(texte(b.nom, 160), 'nom', 'Donnez un nom à l’activité.'), entite, b.actif !== false]; };
   const dejaActivite = (e: any): never => { if (e?.code === '23505') throw new Erreur(409, 'Cette activité existe déjà pour cette unité.', { nom: 'Existe déjà' }); throw e; };
   api.post('/activites', droit('MODIFIER_ACTIVITES', 'MODIFIER_PARAMETRES'), async (q, r) => { const v = await lireActivite(q.moi, q.body); await base.q('insert into activites(nom,entite_id,actif) values($1,$2,$3)', v).catch(dejaActivite); r.status(201).json({ ok: true }); });
   api.put('/activites/:id', droit('MODIFIER_ACTIVITES', 'MODIFIER_PARAMETRES'), async (q, r) => { if (!uuid(q.params.id)) throw new Erreur(404, 'Activité introuvable.'); const a = (await base.q('select entite_id "entiteId",nom from activites where id=$1', [q.params.id]))[0]; if (!a) throw new Erreur(404, 'Activité introuvable.'); await lireActivite(q.moi, a); await base.q('update activites set nom=$1,entite_id=$2,actif=$3 where id=$4', [...await lireActivite(q.moi, q.body), q.params.id]).catch(dejaActivite); r.json({ ok: true }); });
@@ -320,8 +354,8 @@ export function creerApp(o: Options) {
       organisation: { nom: exiger(texte(v.organisation.nom), 'nomOrganisation', 'Indiquez le nom de l’organisation.'), sigle: texte(v.organisation.sigle, 30), ville: texte(v.organisation.ville, 80) },
       rapport: { titre: texte(v.rapport.titre, 200), signature: texte(v.rapport.signature, 200), colonnes: recues.map(c => ({ cle: c.cle, libelle: exiger(texte(c.libelle, 60), 'colonnes', 'Chaque colonne doit avoir un titre.'), largeur: entier(c.largeur, 5, 80, 'Largeur de colonne'), visible: !!c.visible })), entete: (v.rapport.entete ?? []).map(x => texte(x, 60)).slice(0, 10), couleurEntete: couleur(v.rapport.couleurEntete), couleurNom: couleur(v.rapport.couleurNom), reports: !!v.rapport.reports },
       saisie: { duree: ['non', 'facultative', 'obligatoire'].includes(v.saisie.duree) ? v.saisie.duree : 'facultative', echeance: !!v.saisie.echeance, resultatObligatoire: !!v.saisie.resultatObligatoire, activitesLibres: !!v.saisie.activitesLibres, joursRattrapage: entier(v.saisie.joursRattrapage, 0, 60, 'Délai de rattrapage') },
-      circuit: { jour: entier(v.circuit.jour, 0, 5, 'Validation'), semaine: entier(v.circuit.semaine, 0, 5, 'Validation'), mois: entier(v.circuit.mois, 0, 5, 'Validation') }, calendrier: { joursOuvres: ouvres }, statuts: Object.fromEntries(STATUTS.map(s => [s, exiger(texte(v.statuts?.[s], 40), 'statuts', 'Chaque statut doit avoir un nom.')])) as Reglages['statuts'],
-      modules: { planning: !!v.modules?.planning, analyses: !!v.modules?.analyses },
+      circuit: { jour: entier(v.circuit.jour, 0, 5, 'Validation'), semaine: entier(v.circuit.semaine, 0, 5, 'Validation'), mois: entier(v.circuit.mois, 0, 5, 'Validation'), unite: entier(v.circuit.unite, 0, 5, 'Validation') }, calendrier: { joursOuvres: ouvres }, statuts: Object.fromEntries(STATUTS.map(s => [s, exiger(texte(v.statuts?.[s], 40), 'statuts', 'Chaque statut doit avoir un nom.')])) as Reglages['statuts'],
+      modules: { planning: !!v.modules?.planning },
     };
     await base.q("insert into parametres values('reglages',$1) on conflict(cle) do update set valeur=excluded.valeur", [JSON.stringify(n)]); await noter(base, q.moi, 'Réglages modifiés', (Object.keys(n) as (keyof Reglages)[]).filter(k => JSON.stringify(n[k]) !== JSON.stringify(a[k])).join(', ')); r.json(n);
   });
