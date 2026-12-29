@@ -1,5 +1,6 @@
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { createHash, randomBytes, randomInt, scryptSync, timingSafeEqual } from 'node:crypto';
+import { compare, hashSync } from 'bcryptjs';
 import { type Base, type Rangee, noter } from './base.ts';
 import { Erreur, fabriquer, fabriquerUnite, joursAttendus, joursAttendusDe, lireAvancements, lireAvancementsDe, lireEntites, lirePersonnes, lireReglages, refusSaisie } from './metier.ts';
 import { versPdf, versWord } from './exports.ts';
@@ -12,8 +13,10 @@ declare global { namespace Express { interface Request { moi: Moi } } }
 
 const COOKIE = 'suivi_session', DUREE_H = 12;
 export const hacher = (m: string) => { const s = randomBytes(16); return `${s.toString('hex')}:${scryptSync(m, s, 64).toString('hex')}`; };
-const verifier = (m: string, h: string) => { const [s, k] = h.split(':'); return timingSafeEqual(Buffer.from(k, 'hex'), scryptSync(m, Buffer.from(s, 'hex'), 64)); };
-const FAUX = hacher('mot de passe inexistant'), empreinte = (s: string) => createHash('sha256').update(s).digest('hex');
+/** Les comptes repris de Gestion Courrier gardent leur empreinte bcrypt jusqu'à la première connexion réussie. */
+const ancien = (h: string) => h.startsWith('$2');
+const verifier = async (m: string, h: string) => { if (ancien(h)) return compare(m, h); const [s, k] = h.split(':'); return timingSafeEqual(Buffer.from(k, 'hex'), scryptSync(m, Buffer.from(s, 'hex'), 64)); };
+const FAUX = hashSync('mot de passe inexistant', 12), empreinte = (s: string) => createHash('sha256').update(s).digest('hex');
 const texte = (v: unknown, max = 200) => String(v ?? '').trim().slice(0, max);
 const uuid = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(v);
 const ecart = (a: string, b: string) => Math.round((Date.parse(b) - Date.parse(a)) / 864e5);
@@ -60,8 +63,11 @@ export function creerApp(o: Options) {
   });
   api.post('/connexion', async (q, r) => {
     const email = texte(q.body.email).toLowerCase(); freiner('ip:' + q.ip, 60); freiner('compte:' + email, 8);
-    const u = (await base.q('select id,mot_de_passe,actif from utilisateurs where email=$1', [email]))[0], bon = verifier(String(q.body.motDePasse ?? '').slice(0, 200), u?.mot_de_passe ?? FAUX);
+    const u = (await base.q('select id,mot_de_passe,actif from utilisateurs where email=$1', [email]))[0], saisi = String(q.body.motDePasse ?? '').slice(0, 200), bon = await verifier(saisi, u?.mot_de_passe ?? FAUX);
+    // Un refus prend toujours le même temps, pour ne pas révéler quels comptes existent.
+    if (!bon && u && !ancien(u.mot_de_passe)) await compare(saisi, FAUX);
     if (!u || !bon || !u.actif) throw new Erreur(401, 'E-mail ou mot de passe incorrect.');
+    if (ancien(u.mot_de_passe)) await base.q('update utilisateurs set mot_de_passe=$2 where id=$1 and mot_de_passe=$3', [u.id, hacher(saisi), u.mot_de_passe]);
     essais.delete('compte:' + email); await ouvrirSession(r, u.id); r.json({ ok: true });
   });
   api.post('/deconnexion', async (q, r) => { const j = jeton(q); if (j) await base.q('delete from sessions where empreinte=$1', [empreinte(j)]); r.clearCookie(COOKIE, options); r.json({ ok: true }); });
@@ -78,7 +84,7 @@ export function creerApp(o: Options) {
   });
   api.post('/moi/mot-de-passe', async (q, r) => {
     freiner('mdp:' + q.moi.id, 10); const u = (await base.q('select mot_de_passe from utilisateurs where id=$1', [q.moi.id]))[0];
-    if (!verifier(String(q.body.ancien ?? '').slice(0, 200), u.mot_de_passe)) throw new Erreur(400, 'Le mot de passe actuel n’est pas le bon.', { ancien: 'Mot de passe incorrect' });
+    if (!await verifier(String(q.body.ancien ?? '').slice(0, 200), u.mot_de_passe)) throw new Erreur(400, 'Le mot de passe actuel n’est pas le bon.', { ancien: 'Mot de passe incorrect' });
     await base.q('update utilisateurs set mot_de_passe=$2,a_changer=false where id=$1', [q.moi.id, hacher(motDePasse(q.body.motDePasse))]);
     await base.q('delete from sessions where utilisateur_id=$1 and empreinte<>$2', [q.moi.id, empreinte(jeton(q)!)]); r.json({ ok: true });
   });

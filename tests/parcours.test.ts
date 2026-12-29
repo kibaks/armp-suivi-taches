@@ -2,6 +2,7 @@ import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
+import { hashSync } from 'bcryptjs';
 import { type Base, ouvrir } from '../server/base.ts';
 import { creerApp } from '../server/app.ts';
 import { MOT_DE_PASSE_ESSAI, charger } from '../server/demo.ts';
@@ -94,6 +95,10 @@ test('utilisateurs : mot de passe provisoire, montée de droits, désactivation'
   await ok('nouveau', 'POST', '/connexion', { email: u.email, motDePasse }); await refuse(403, 'nouveau', 'GET', '/jour?date=2027-01-25'); await ok('nouveau', 'POST', '/moi/mot-de-passe', { ancien: motDePasse, motDePasse: 'mon-mot-de-passe' }); await ok('nouveau', 'GET', '/jour?date=2027-01-25');
   await ok('admin', 'POST', '/roles', { nom: 'Gestionnaire RH', permissions: ['CREER_UTILISATEUR', 'MODIFIER_UTILISATEUR', 'VOIR_UTILISATEURS'] }); await ok('admin', 'PUT', '/utilisateurs/' + id, { ...u, role: 'GESTIONNAIRE_RH' }); await refuse(403, 'nouveau', 'POST', '/utilisateurs', { nom: 'Pirate', email: 'p@essai.cd', role: 'SUPER_ADMIN' }); const adm = (await ok('admin', 'GET', '/moi')).id; await refuse(403, 'nouveau', 'POST', `/utilisateurs/${adm}/mot-de-passe`); await refuse(400, 'admin', 'PUT', '/utilisateurs/' + adm, { nom: 'A', email: 'admin@essai.cd', role: 'AGENT' }); await refuse(400, 'admin', 'PUT', '/roles/SUPER_ADMIN', { nom: 'x', permissions: [] });
   await ok('admin', 'PUT', '/utilisateurs/' + id, { ...u, role: 'AGENT', actif: false }); await refuse(401, 'nouveau', 'GET', '/moi');
+});
+test('un compte repris de Gestion Courrier entre avec son mot de passe, puis son empreinte est convertie', async () => {
+  const lire = async () => (await base.q("select mot_de_passe m from utilisateurs where email='redaction@essai.cd'"))[0].m as string; await base.q("update utilisateurs set mot_de_passe=$1 where email='redaction@essai.cd'", [hashSync('Ancien$MotDePasse', 12).replace('$2a$', '$2b$')]);
+  await refuse(401, 'redaction', 'POST', '/connexion', { email: 'redaction@essai.cd', motDePasse: 'autre' }); assert.ok((await lire()).startsWith('$2b$')); await ok('redaction', 'POST', '/connexion', { email: 'Redaction@essai.cd', motDePasse: 'Ancien$MotDePasse' }); assert.match(await lire(), /^[0-9a-f]{32}:[0-9a-f]{128}$/); await ok('redaction', 'POST', '/connexion', { email: 'redaction@essai.cd', motDePasse: 'Ancien$MotDePasse' });
 });
 test('organigramme : pas de boucle, pas de suppression d’une unité occupée', async () => {
   const { entites } = await ok('admin', 'GET', '/organisation'), dg = entites.find((e: any) => e.type === 'direction_generale'), div = entites.find((e: any) => e.nom.includes('Informatique')); await refuse(400, 'admin', 'PUT', '/entites/' + dg.id, { ...dg, parentId: div.id }); await refuse(409, 'admin', 'DELETE', '/entites/' + div.id); await refuse(403, 'chef', 'PUT', '/entites/' + div.id, div);
